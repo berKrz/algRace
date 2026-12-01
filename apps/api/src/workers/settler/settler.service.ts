@@ -2,7 +2,7 @@ import { rm } from 'node:fs/promises';
 
 import { Inject, Injectable } from '@nestjs/common';
 import { SQSClient, type Message } from '@aws-sdk/client-sqs';
-import { eq } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 
 import { referencePath } from '@/common/reference-file';
@@ -14,6 +14,9 @@ import { SqsConsumer } from '@/messaging/sqs.consumer';
 import { QUEUES } from '@/messaging/topics';
 import type { AlgorithmName } from '@/sorting/algorithms';
 import { GatewayService } from '@/workers/gateway/gateway.service';
+import type { AlgorithmResult } from '@/workers/gateway/messages';
+
+type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 
 /**
  * Payload of the `round-resolved` SNS topic: written to the outbox by the
@@ -76,7 +79,10 @@ export class SettlerService extends SqsConsumer {
 
 			// Phase 7: settlement writes go here, guarded by claimed.length > 0.
 
-			return { roomId: round.roomId, fresh: claimed.length > 0 };
+			// Read on duplicates too: every broadcast carries the results.
+			const results = await this.readResults(tx, payload.round_id);
+
+			return { roomId: round.roomId, fresh: claimed.length > 0, results };
 		});
 
 		if (!result) {
@@ -96,7 +102,8 @@ export class SettlerService extends SqsConsumer {
 		this.gateway.broadcastRoundFinished(
 			result.roomId,
 			payload.round_id,
-			payload.winner_algorithm
+			payload.winner_algorithm,
+			result.results
 		);
 
 		// force: a duplicate delivery finds the file already gone. Any other
@@ -116,5 +123,31 @@ export class SettlerService extends SqsConsumer {
 			},
 			'round settled'
 		);
+	}
+
+	/**
+	 * Every algorithm of the round with its execution time in milliseconds,
+	 * fastest first, unfinished (null) last. The interval is converted in SQL:
+	 * drizzle returns `interval` columns as Postgres' text form.
+	 */
+	private async readResults(
+		tx: Transaction,
+		roundId: string
+	): Promise<AlgorithmResult[]> {
+		const executionMs = sql<
+			number | null
+		>`(extract(epoch from ${schema.roundAlgorithms.executionTime}) * 1000)::float8`;
+
+		return tx
+			.select({
+				algorithm: schema.roundAlgorithms.algorithm,
+				execution_ms: executionMs
+			})
+			.from(schema.roundAlgorithms)
+			.where(eq(schema.roundAlgorithms.roundId, roundId))
+			.orderBy(
+				asc(schema.roundAlgorithms.executionTime),
+				asc(schema.roundAlgorithms.algorithm)
+			);
 	}
 }

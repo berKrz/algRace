@@ -20,7 +20,11 @@ import { SqsConsumer } from '@/messaging/sqs.consumer';
 import { QUEUES } from '@/messaging/topics';
 import type { AlgorithmName } from '@/sorting/algorithms';
 
-import type { ProgressMessage, ServerMessage } from './messages';
+import type {
+	AlgorithmResult,
+	ProgressMessage,
+	ServerMessage
+} from './messages';
 
 const PING_INTERVAL_MS = 30_000;
 const WS_PATH_PATTERN = /^\/ws\/([A-Za-z0-9]{6})$/;
@@ -47,6 +51,7 @@ export class GatewayService
 	private readonly roomSockets = new Map<string, Set<WebSocket>>();
 	private readonly connMeta = new WeakMap<WebSocket, ConnMeta>();
 	private readonly roundToRoom = new Map<string, string>();
+	private readonly roomToRound = new Map<string, string>();
 
 	constructor(
 		sqs: SQSClient,
@@ -104,27 +109,37 @@ export class GatewayService
 
 		this.roomSockets.clear();
 		this.roundToRoom.clear();
+		this.roomToRound.clear();
 	}
 
 	/**
 	 * Registers the round's room so subsequent `algorithm-progress` messages
 	 * can be routed to WS clients without a per-message DB lookup.
-	 * */
+	 *
+	 * Replaces the room's previous round, if any: a room has at most one
+	 * active round. The previous round is dropped here and not when it
+	 * finishes, because its last progress frames travel a different queue
+	 * than `round.finished` and can arrive after it.
+	 */
 	registerRound(roundId: string, roomId: string): void {
+		const previous = this.roomToRound.get(roomId);
+		if (previous !== undefined) this.roundToRoom.delete(previous);
 		this.roundToRoom.set(roundId, roomId);
+		this.roomToRound.set(roomId, roundId);
 	}
 
 	broadcastRoundFinished(
 		roomId: string,
 		roundId: string,
-		winnerAlgorithm: AlgorithmName | null
+		winnerAlgorithm: AlgorithmName | null,
+		results: AlgorithmResult[]
 	): void {
 		this.broadcastToRoom(roomId, {
 			type: 'round.finished',
 			round_id: roundId,
-			winner_algorithm: winnerAlgorithm
+			winner_algorithm: winnerAlgorithm,
+			results
 		});
-		this.roundToRoom.delete(roundId);
 	}
 
 	// RawMessageDelivery is set on this subscription (see MessagingModule),
@@ -135,8 +150,9 @@ export class GatewayService
 
 		const roomId = this.roundToRoom.get(payload.round_id);
 		if (!roomId) {
-			// Round not registered here - cleaned up, delivered after shutdown,
-			// or arriving pre-advance due to clock skew. Nothing to forward to.
+			// Round not registered here - superseded by the room's next round,
+			// delivered after a restart, or never advanced through this API.
+			// Nothing to forward to.
 			this.pinoLogger.debug(
 				{ round_id: payload.round_id },
 				'progress for unknown round, dropping'
