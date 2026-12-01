@@ -43,9 +43,9 @@ export class SettlerService extends SqsConsumer {
 	/**
 	 * Effect ordering:
 	 *   1. Transaction: read the round, claim the event in processed_events.
-	 *      Phase 7 adds settlement writes here, run only on a fresh claim —
+	 *      Phase 7 adds settlement writes here, run only on a fresh claim -
 	 *      the dedup row guards effects that must happen exactly once.
-	 *   2. Broadcast `round.finished` — on fresh claims AND duplicates. It
+	 *   2. Broadcast `round.finished` - on fresh claims AND duplicates. It
 	 *      must happen at least once, and a redelivery is what closes the
 	 *      "committed, then crashed before broadcasting" gap. A second copy
 	 *      reaching clients is invisible.
@@ -87,7 +87,10 @@ export class SettlerService extends SqsConsumer {
 		}
 
 		if (!result.fresh) {
-			this.pinoLogger.debug(log, 'duplicate round.resolved, re-broadcasting only');
+			this.pinoLogger.debug(
+				log,
+				'duplicate round.resolved, re-broadcasting only'
+			);
 		}
 
 		this.gateway.broadcastRoundFinished(
@@ -97,7 +100,7 @@ export class SettlerService extends SqsConsumer {
 		);
 
 		// force: a duplicate delivery finds the file already gone. Any other
-		// failure is logged, not thrown — redelivering would re-broadcast for
+		// failure is logged, not thrown - redelivering would re-broadcast for
 		// nothing, and the boot sweep catches leftovers anyway.
 		try {
 			await rm(referencePath(this.env.SHM_DIR, result.roomId), { force: true });
@@ -106,7 +109,11 @@ export class SettlerService extends SqsConsumer {
 		}
 
 		this.pinoLogger.info(
-			{ ...log, room_id: result.roomId, winner_algorithm: payload.winner_algorithm },
+			{
+				...log,
+				room_id: result.roomId,
+				winner_algorithm: payload.winner_algorithm
+			},
 			'round settled'
 		);
 	}

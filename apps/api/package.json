@@ -6,9 +6,9 @@
 		"dev": "bun --watch src/main.ts",
 		"start": "bun src/main.ts",
 		"typecheck": "tsc --noEmit",
-		"test": "bun run typecheck && NODE_ENV=test bun test",
+		"test": "bun run typecheck && bash scripts/test.sh",
 		"test:unit": "bun test test/**/*.unit.spec.ts",
-		"test:integration": "NODE_ENV=test bun test test/**/*.integration.spec.ts",
+		"test:integration": "bash scripts/test.sh test/integration",
 		"db:generate": "drizzle-kit generate",
 		"db:migrate": "drizzle-kit migrate"
 	},

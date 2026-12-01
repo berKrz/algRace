@@ -67,7 +67,7 @@ describe('Settler integration', () => {
 		ws = await connectWs(env.port, room.code);
 		const client = ws;
 
-		// Same body twice, straight into the Settler's queue — exactly what an
+		// Same body twice, straight into the Settler's queue - exactly what an
 		// SQS redelivery looks like. Raw delivery is on, so the body is the
 		// bare JSON. No outbox row is needed: processed_events has no FK.
 		const body = JSON.stringify({

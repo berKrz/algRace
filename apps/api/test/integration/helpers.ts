@@ -5,18 +5,23 @@ import path from 'node:path';
 
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { SQSClient } from '@aws-sdk/client-sqs';
+import { DeleteTopicCommand, SNSClient } from '@aws-sdk/client-sns';
+import { DeleteQueueCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { eq, sql } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { Pool } from 'pg';
 
 import { AppModule } from '@/app.module';
 import { DRIZZLE, type Database } from '@/database/drizzle.provider';
 import * as schema from '@/database/schema';
-import { QUEUE_URLS, type QueueUrlMap } from '@/messaging/messaging.tokens';
+import {
+	QUEUE_URLS,
+	TOPIC_ARNS,
+	type QueueUrlMap,
+	type TopicArnMap
+} from '@/messaging/messaging.tokens';
 import { SnsPublisher } from '@/messaging/sns.publisher';
 import type { ServerMessage } from '@/workers/gateway/messages';
+
+import { createSuiteDatabase, dropSuiteDatabase } from './test-db';
 
 export interface IntegrationEnv {
 	app: INestApplication;
@@ -28,71 +33,28 @@ export interface IntegrationEnv {
 	port: number;
 	/** Per-app temp directory used as SHM_DIR; removed on teardown. */
 	shmDir: string;
+	/** This suite's database, copied from the template; dropped on teardown. */
+	databaseName: string;
 	/** process.env values to put back on teardown. */
 	previousEnv: Record<string, string | undefined>;
+	/** This suite's topics and queues, deleted on teardown. */
+	snsClient: SNSClient;
+	topicArns: TopicArnMap;
 }
 
 /**
- * Derive the test DB URL from the dev DATABASE_URL by appending `_test`
- * to the database name, create the DB on the cluster if it doesn't exist,
- * and point `DATABASE_URL` at it. Called before AppModule compiles so
- * the drizzle provider picks up the test DB from the start.
- */
-async function ensureTestDatabase(): Promise<void> {
-	const base = process.env.DATABASE_URL;
-	if (!base) {
-		throw new Error('DATABASE_URL missing - expected from devShell env');
-	}
-
-	const u = new URL(base);
-	const devDbName = u.pathname.slice(1);
-	const testDbName = devDbName.endsWith('_test')
-		? devDbName
-		: `${devDbName}_test`;
-
-	// Admin connection to the server's `postgres` DB - CREATE DATABASE
-	// can't run inside a transaction and can't target itself.
-	u.pathname = '/postgres';
-	const admin = new Pool({ connectionString: u.toString() });
-	try {
-		const { rows } = await admin.query(
-			'SELECT 1 FROM pg_database WHERE datname = $1',
-			[testDbName]
-		);
-		if (rows.length === 0) {
-			// CREATE DATABASE can't be parameterized; the name is derived
-			// from an env-vouched source, but quote-escape as hygiene.
-			const quoted = '"' + testDbName.replace(/"/g, '""') + '"';
-			await admin.query(`CREATE DATABASE ${quoted}`);
-		}
-	} finally {
-		await admin.end();
-	}
-
-	u.pathname = `/${testDbName}`;
-	process.env.DATABASE_URL = u.toString();
-}
-
-async function runMigrations(): Promise<void> {
-	const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-	try {
-		await migrate(drizzle(pool, { schema }), {
-			migrationsFolder: path.resolve(__dirname, '../../migrations')
-		});
-	} finally {
-		await pool.end();
-	}
-}
-
-/**
- * Boot a Nest app pointed at the test DB and the namespaced MiniStack
- * resources, listening on an OS-assigned port. Returns handles to the
- * providers integration tests reach for most often.
+ * Boot a Nest app for one test suite, isolated so suites can run in
+ * parallel (`bun test --parallel`):
+ *   - its own database, copied from the migrated template
+ *   - its own SNS topics and SQS queues, via RESOURCE_PREFIX
+ *   - its own SHM_DIR and HTTP port
  *
  * `envOverrides` are written to process.env before AppModule compiles (so
- * EnvSchema sees them) and restored by {@link teardownIntegrationApp}. Bun
- * runs every test file in one process, so a spec that leaves an override
- * behind would silently change the config of the specs that run after it.
+ * EnvSchema sees them) and restored by {@link teardownIntegrationApp}, along
+ * with everything the harness sets itself. A parallel worker runs several
+ * files one after another in the same process, so a suite that left values
+ * behind would change the config of the next suite in that worker. Forked
+ * Sorters receive these values too (SorterSpawnerService passes process.env).
  */
 export async function setupIntegrationApp(
 	envOverrides: Record<string, string> = {}
@@ -100,78 +62,118 @@ export async function setupIntegrationApp(
 	if (process.env.NODE_ENV !== 'test') {
 		throw new Error(
 			'Integration tests must run under NODE_ENV=test ' +
-				'(set by the `test` scripts in apps/api/package.json).'
+				'(set by scripts/test.sh, which the `test` scripts run).'
 		);
 	}
 	if (!process.env.AWS_ENDPOINT_URL) {
 		throw new Error('AWS_ENDPOINT_URL missing - is MiniStack up?');
 	}
 
-	// Quiet the logs by default; a test can override before calling us.
-	if (!process.env.LOG_LEVEL) {
-		process.env.LOG_LEVEL = 'warn';
-	}
+	// One id names everything this suite owns, so leftovers are traceable.
+	const suiteId = crypto.randomUUID().replace(/-/g, '').slice(0, 8);
 
 	// Always a fresh directory, never the one from .envrc: RoundPrepService's
 	// boot sweep deletes every reference file in SHM_DIR, which would pull
-	// files out from under a dev server running at the same time. Forked
-	// Sorters inherit this value.
+	// files out from under a dev server running at the same time.
 	const shmDir = await mkdtemp(path.join(tmpdir(), 'algrace-test-shm-'));
-	const overrides = { ...envOverrides, SHM_DIR: shmDir };
-
 	const previousEnv: Record<string, string | undefined> = {};
-	for (const [key, value] of Object.entries(overrides)) {
-		previousEnv[key] = process.env[key];
-		process.env[key] = value;
+	let databaseName: string | undefined;
+
+	try {
+		// Reads the dev DATABASE_URL, so it runs before the overrides below.
+		const database = await createSuiteDatabase(suiteId);
+		databaseName = database.name;
+
+		const overrides: Record<string, string> = {
+			// Tests are quiet unless asked; .envrc's LOG_LEVEL is for dev.
+			LOG_LEVEL: process.env.TEST_LOG_LEVEL ?? 'warn',
+			...envOverrides,
+			DATABASE_URL: database.url,
+			SHM_DIR: shmDir,
+			RESOURCE_PREFIX: `test_${suiteId}_`
+		};
+		for (const [key, value] of Object.entries(overrides)) {
+			previousEnv[key] = process.env[key];
+			process.env[key] = value;
+		}
+
+		const moduleRef = await Test.createTestingModule({
+			imports: [AppModule]
+		}).compile();
+
+		const app = moduleRef.createNestApplication();
+		await app.listen(0, '127.0.0.1');
+		const port = (app.getHttpServer().address() as AddressInfo).port;
+
+		return {
+			app,
+			db: app.get(DRIZZLE),
+			sns: app.get(SnsPublisher),
+			sqs: app.get(SQSClient),
+			queueUrls: app.get(QUEUE_URLS),
+			port,
+			shmDir,
+			databaseName,
+			previousEnv,
+			snsClient: app.get(SNSClient),
+			topicArns: app.get(TOPIC_ARNS)
+		};
+	} catch (err) {
+		// Setup failed partway: the caller never gets an env to tear down,
+		// so undo what exists here. Queues/topics a half-booted app created
+		// are left to a MiniStack restart; nothing will reuse their names.
+		if (databaseName) await dropSuiteDatabase(databaseName).catch(() => {});
+		await rm(shmDir, { recursive: true, force: true });
+		restoreEnv(previousEnv);
+		throw err;
 	}
-
-	await ensureTestDatabase();
-	await runMigrations();
-
-	const moduleRef = await Test.createTestingModule({
-		imports: [AppModule]
-	}).compile();
-
-	const app = moduleRef.createNestApplication();
-	await app.listen(0, '127.0.0.1');
-	const port = (app.getHttpServer().address() as AddressInfo).port;
-
-	return {
-		app,
-		db: app.get(DRIZZLE),
-		sns: app.get(SnsPublisher),
-		sqs: app.get(SQSClient),
-		queueUrls: app.get(QUEUE_URLS),
-		port,
-		shmDir,
-		previousEnv
-	};
 }
 
-/**
- * Close the app, remove its SHM_DIR, and restore the process.env values
- * setupIntegrationApp overrode. Safe to call with `undefined` when setup
- * failed partway.
- */
-export async function teardownIntegrationApp(
-	env: IntegrationEnv | undefined
-): Promise<void> {
-	if (!env) return;
-	await env.app.close();
-	await rm(env.shmDir, { recursive: true, force: true });
-	for (const [key, value] of Object.entries(env.previousEnv)) {
+function restoreEnv(previousEnv: Record<string, string | undefined>): void {
+	for (const [key, value] of Object.entries(previousEnv)) {
 		if (value === undefined) delete process.env[key];
 		else process.env[key] = value;
 	}
 }
 
 /**
- * Wipe all mutable state between tests. Queues aren't purged - MiniStack's
- * `PurgeQueue` is rate-limited to once per 60s per queue, and because
- * `NODE_ENV=test` gives us namespace-isolated `test_*` queues, stale
- * messages belong to since-truncated rounds and are harmlessly ignored:
- * the Referee's evaluate pass never sees them, the Gateway has no room to
- * route them to, and the Settler drops round.resolved for missing rounds.
+ * Close the app, then delete everything the suite owned: its topics and
+ * queues, its database and its SHM_DIR. Finally restore the process.env
+ * values setupIntegrationApp overrode. Every step runs even if an earlier
+ * one fails. Safe to call with `undefined` when setup failed (setup cleans up
+ * after itself in that case).
+ */
+export async function teardownIntegrationApp(
+	env: IntegrationEnv | undefined
+): Promise<void> {
+	if (!env) return;
+	try {
+		// Stops the SQS consumers before their queues are deleted.
+		await env.app.close();
+	} finally {
+		await Promise.allSettled([
+			...[...env.queueUrls.values()].map((QueueUrl) =>
+				env.sqs.send(new DeleteQueueCommand({ QueueUrl }))
+			),
+			// Deleting a topic also deletes its subscriptions.
+			...[...env.topicArns.values()].map((TopicArn) =>
+				env.snsClient.send(new DeleteTopicCommand({ TopicArn }))
+			)
+		]);
+		await dropSuiteDatabase(env.databaseName).catch(() => {});
+		await rm(env.shmDir, { recursive: true, force: true });
+		restoreEnv(env.previousEnv);
+	}
+}
+
+/**
+ * Wipe all mutable state between tests in a suite. Queues aren't purged
+ * (MiniStack's `PurgeQueue` is rate-limited to once per 60s per queue), so
+ * a message from an earlier test in the same suite can still arrive. It
+ * always refers to a since-truncated round, which every consumer drops:
+ * the Referee never evaluates it, the Gateway has no room to route it to,
+ * and the Settler drops round.resolved for missing rounds. Suites can't see
+ * each other's messages at all — each has its own queues.
  *
  * processed_events has no foreign key to outbox, so CASCADE doesn't reach
  * it and it has to be listed explicitly.

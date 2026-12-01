@@ -97,7 +97,7 @@ describe('Round lifecycle (end to end)', () => {
 
 		// At 10k elements the sort finishes before the sampler's first
 		// interval tick, so these frames come from the baseline and final
-		// samples — this doubles as their regression test.
+		// samples - this doubles as their regression test.
 		const progress = client.messages.filter(isProgress);
 		expect(progress.length).toBeGreaterThan(0);
 		for (const frame of progress) {

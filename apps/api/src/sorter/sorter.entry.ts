@@ -108,7 +108,7 @@ async function main() {
 	);
 
 	// mmap the reference file. MAP_SHARED means all Sorter processes in this
-	// round see the same physical pages via the kernel's page cache — one
+	// round see the same physical pages via the kernel's page cache - one
 	// physical copy regardless of how many algorithms run.
 	const refMmapped = Bun.mmap(refPath, { shared: true });
 	const refView = new Int32Array(
@@ -145,7 +145,7 @@ async function main() {
 	};
 
 	// Baseline emission: taken before the worker exists, so it measures the
-	// untouched array — the true "% already in place" starting point. Also
+	// untouched array - the true "% already in place" starting point. Also
 	// gives the Referee its first heartbeat without waiting a full tick.
 	void sample();
 	const sampler = setInterval(() => void sample(), 200);
