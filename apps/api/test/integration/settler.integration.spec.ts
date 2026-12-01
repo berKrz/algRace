@@ -60,6 +60,17 @@ describe('Settler integration', () => {
 			winnerAlgorithm: 'bubble'
 		});
 
+		// One finished algorithm and one that died: results must list the
+		// finished one first, in milliseconds, and the dead one as null.
+		await env.db.insert(schema.roundAlgorithms).values([
+			{ roundId: round.id, algorithm: 'insertion' },
+			{
+				roundId: round.id,
+				algorithm: 'bubble',
+				executionTime: '12.5 milliseconds'
+			}
+		]);
+
 		// Stand-in for the file the prep worker would have written.
 		const refPath = referencePath(env.shmDir, room.id);
 		await Bun.write(refPath, new Uint8Array(40));
@@ -91,7 +102,11 @@ describe('Settler integration', () => {
 			expect(frame).toEqual({
 				type: 'round.finished',
 				round_id: round.id,
-				winner_algorithm: 'bubble'
+				winner_algorithm: 'bubble',
+				results: [
+					{ algorithm: 'bubble', execution_ms: 12.5 },
+					{ algorithm: 'insertion', execution_ms: null }
+				]
 			});
 		}
 

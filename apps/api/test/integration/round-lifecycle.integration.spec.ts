@@ -92,8 +92,10 @@ describe('Round lifecycle (end to end)', () => {
 		expect(finished).toEqual({
 			type: 'round.finished',
 			round_id: round.id,
-			winner_algorithm: 'bubble'
+			winner_algorithm: 'bubble',
+			results: [{ algorithm: 'bubble', execution_ms: expect.any(Number) }]
 		});
+		expect(finished.results[0].execution_ms).toBeGreaterThan(0);
 
 		// At 10k elements the sort finishes before the sampler's first
 		// interval tick, so these frames come from the baseline and final

@@ -11,7 +11,10 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import pino from 'pino';
 
+import { pinoOptions } from '@/common/logger/pino-options';
 import { referencePath } from '@/common/reference-file';
+import type { EnvSchema } from '@/config/env.schema';
+import { loadEnv } from '@/config/load-env';
 import * as schema from '@/database/schema';
 import { resourcePrefix, TOPICS } from '@/messaging/topics';
 import { algorithms, type AlgorithmName } from '@/sorting/algorithms';
@@ -25,30 +28,29 @@ if (!roundId || !algorithmArg) {
 
 const algorithm = algorithmArg as AlgorithmName;
 
-const logger = pino({
-	level: process.env.LOG_LEVEL ?? 'info',
-	transport:
-		process.env.NODE_ENV !== 'production'
-			? { target: 'pino-pretty' }
-			: undefined
-}).child({ round_id: roundId, algorithm });
+// Same validation and defaults as the API's config module
+// No logger yet: its level comes from this.
+let env: EnvSchema;
+try {
+	env = loadEnv();
+} catch (err) {
+	console.error(err instanceof Error ? err.message : String(err));
+	process.exit(2);
+}
+
+const logger = pino(pinoOptions(env.LOG_LEVEL)).child({
+	round_id: roundId,
+	algorithm
+});
 
 async function main() {
 	logger.info('starting');
 
-	const dbUrl = process.env.DATABASE_URL;
-	if (!dbUrl) {
-		logger.error('DATABASE_URL missing');
-		process.exit(2);
-	}
-
-	const shmDir = process.env.SHM_DIR ?? '/tmp';
-
-	const pool = new Pool({ connectionString: dbUrl });
+	const pool = new Pool({ connectionString: env.DATABASE_URL });
 	const db = drizzle(pool, { schema });
 	const sns = new SNSClient({
-		region: process.env.AWS_REGION,
-		endpoint: process.env.AWS_ENDPOINT_URL
+		region: env.AWS_REGION,
+		endpoint: env.AWS_ENDPOINT_URL
 	});
 
 	// Idempotent - returns the ARN whether or not the topic existed. The
@@ -75,7 +77,7 @@ async function main() {
 	}
 
 	const size = round.datasetSize;
-	const refPath = referencePath(shmDir, round.roomId);
+	const refPath = referencePath(env.SHM_DIR, round.roomId);
 
 	logger.info(
 		{
