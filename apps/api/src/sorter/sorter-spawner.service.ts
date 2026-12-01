@@ -27,6 +27,11 @@ export class SorterSpawnerService {
 		const subprocess = Bun.spawn(
 			['bun', 'src/sorter/sorter.entry.ts', roundId, algorithm],
 			{
+				// Explicit, because Bun.spawn's default env is the environment
+				// this process started with: values written to process.env at
+				// runtime (the integration harness points DATABASE_URL and
+				// SHM_DIR at test resources) would not reach the Sorter.
+				env: { ...process.env },
 				stdout: 'inherit',
 				stderr: 'inherit'
 			}
