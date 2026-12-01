@@ -86,7 +86,7 @@ export async function setupIntegrationApp(): Promise<IntegrationEnv> {
 	if (process.env.NODE_ENV !== 'test') {
 		throw new Error(
 			'Integration tests must run under NODE_ENV=test ' +
-				'(set by the `test` script in root package.json).'
+				'(set by the `test` scripts in apps/api/package.json).'
 		);
 	}
 	if (!process.env.AWS_ENDPOINT_URL) {

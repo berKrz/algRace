@@ -5,9 +5,9 @@
 	"scripts": {
 		"dev": "bun --watch src/main.ts",
 		"start": "bun src/main.ts",
-		"test": "bun test",
+		"test": "NODE_ENV=test bun test",
 		"test:unit": "bun test test/**/*.unit.spec.ts",
-		"test:integration": "bun test test/**/*.integration.spec.ts",
+		"test:integration": "NODE_ENV=test bun test test/**/*.integration.spec.ts",
 		"db:generate": "drizzle-kit generate",
 		"db:migrate": "drizzle-kit migrate"
 	},

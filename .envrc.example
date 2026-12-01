@@ -14,6 +14,10 @@ export AWS_ACCESS_KEY_ID="test"
 export AWS_SECRET_ACCESS_KEY="test"
 export AWS_REGION="us-east-1"
 
+# Directory for the per-room sorted-reference files (algrace-<roomId>-ref.bin)
+# /dev/shm is RAM-backed on Linux; the app defaults to /tmp when unset
+export SHM_DIR="/dev/shm"
+
 # Pino
 export LOG_LEVEL=info
 

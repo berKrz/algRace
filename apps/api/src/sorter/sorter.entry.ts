@@ -13,7 +13,7 @@ import pino from 'pino';
 
 import { referencePath } from '@/common/reference-file';
 import * as schema from '@/database/schema';
-import { TOPICS } from '@/messaging/topics';
+import { resourcePrefix, TOPICS } from '@/messaging/topics';
 import { algorithms, type AlgorithmName } from '@/sorting/algorithms';
 import { generate, type DistributionType } from '@/sorting/dataset';
 
@@ -51,9 +51,14 @@ async function main() {
 		endpoint: process.env.AWS_ENDPOINT_URL
 	});
 
-	// idempotent - returns ARN whether or not the topic existed.
+	// Idempotent - returns the ARN whether or not the topic existed. The
+	// prefix must match what MessagingModule provisioned: under
+	// NODE_ENV=test (inherited from the API that forked us) that's the
+	// `test_` topic, so test Sorters never publish into dev queues.
 	const { TopicArn: progressTopicArn } = await sns.send(
-		new CreateTopicCommand({ Name: TOPICS.ALGORITHM_PROGRESS })
+		new CreateTopicCommand({
+			Name: `${resourcePrefix()}${TOPICS.ALGORITHM_PROGRESS}`
+		})
 	);
 	if (!progressTopicArn) {
 		logger.error('failed to resolve algorithm-progress topic ARN');
