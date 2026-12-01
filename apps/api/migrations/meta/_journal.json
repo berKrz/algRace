@@ -29,6 +29,13 @@
       "when": 1793227887069,
       "tag": "0003_round_algorithms_notify",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796089259910,
+      "tag": "0004_drop_referee_consumer",
+      "breakpoints": true
     }
   ]
 }

@@ -11,4 +11,4 @@ export const algorithmEnum = pgEnum('algorithm', [
 	'heap'
 ]);
 
-export const consumerEnum = pgEnum('consumer', ['settler', 'referee']);
+export const consumerEnum = pgEnum('consumer', ['settler']);
