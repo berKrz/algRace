@@ -5,6 +5,7 @@ import { Worker } from 'node:worker_threads';
 import { Injectable, OnApplicationBootstrap } from '@nestjs/common';
 import { PinoLogger } from 'nestjs-pino';
 
+import { isReferenceFile, referencePath } from '@/common/reference-file';
 import { EnvSchema } from '@/config/env.schema';
 import type { DistributionType } from '@/sorting/dataset';
 
@@ -15,9 +16,6 @@ interface PrepParams {
 	range: { min: number; max: number };
 }
 
-const FILE_PREFIX = 'algrace-';
-const FILE_SUFFIX = '-ref.bin';
-
 @Injectable()
 export class RoundPrepService implements OnApplicationBootstrap {
 	constructor(
@@ -27,13 +25,18 @@ export class RoundPrepService implements OnApplicationBootstrap {
 		this.logger.setContext(RoundPrepService.name);
 	}
 
+	/**
+	 * Crash recovery for reference files. The Settler deletes each round's
+	 * file on the normal path; this sweep covers the one case it can't - the
+	 * API dying mid-round, so the Settler never runs for that round. Any
+	 * round in flight at boot is already dead, so every reference file found here is stale.
+	 */
 	async onApplicationBootstrap(): Promise<void> {
 		try {
 			const entries = await readdir(this.env.SHM_DIR);
 			let swept = 0;
 			for (const name of entries) {
-				if (!name.startsWith(FILE_PREFIX) || !name.endsWith(FILE_SUFFIX))
-					continue;
+				if (!isReferenceFile(name)) continue;
 				await rm(join(this.env.SHM_DIR, name));
 				swept++;
 			}
@@ -48,10 +51,6 @@ export class RoundPrepService implements OnApplicationBootstrap {
 		}
 	}
 
-	referencePath(roomId: string): string {
-		return join(this.env.SHM_DIR, `${FILE_PREFIX}${roomId}${FILE_SUFFIX}`);
-	}
-
 	/**
 	 * Run the prep worker: deterministic (seed, size, distribution, range) -> reference
 	 * bytes on disk at `referencePath(roomId)`.
@@ -60,7 +59,7 @@ export class RoundPrepService implements OnApplicationBootstrap {
 	 * Throws on worker error / abnormal exit; caller surfaces 500 to the host and the host retries.
 	 */
 	async prepare(roomId: string, params: PrepParams): Promise<void> {
-		const refPath = this.referencePath(roomId);
+		const refPath = referencePath(this.env.SHM_DIR, roomId);
 
 		await new Promise<void>((resolve, reject) => {
 			const worker = new Worker(

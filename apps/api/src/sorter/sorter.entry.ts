@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 
 import {
@@ -12,6 +11,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import pino from 'pino';
 
+import { referencePath } from '@/common/reference-file';
 import * as schema from '@/database/schema';
 import { TOPICS } from '@/messaging/topics';
 import { algorithms, type AlgorithmName } from '@/sorting/algorithms';
@@ -70,7 +70,7 @@ async function main() {
 	}
 
 	const size = round.datasetSize;
-	const refPath = join(shmDir, `algrace-${round.roomId}-ref.bin`);
+	const refPath = referencePath(shmDir, round.roomId);
 
 	logger.info(
 		{

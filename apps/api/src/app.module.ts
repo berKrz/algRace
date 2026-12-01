@@ -10,6 +10,7 @@ import { RoundsModule } from './rounds/rounds.module';
 import { OutboxPubModule } from './workers/outbox-pub/outbox-pub.module';
 import { RefereeModule } from './workers/referee/referee.module';
 import { GatewayModule } from './workers/gateway/gateway.module';
+import { SettlerModule } from './workers/settler/settler.module';
 
 @Module({
 	imports: [
@@ -22,7 +23,8 @@ import { GatewayModule } from './workers/gateway/gateway.module';
 		RoundsModule,
 		OutboxPubModule,
 		RefereeModule,
-		GatewayModule
+		GatewayModule,
+		SettlerModule
 	]
 })
 export class AppModule {}
