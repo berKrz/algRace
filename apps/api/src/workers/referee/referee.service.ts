@@ -68,7 +68,7 @@ export class RefereeService
 	}
 
 	async onApplicationShutdown(): Promise<void> {
-		super.onApplicationShutdown();
+		await super.onApplicationShutdown();
 		if (this.tick) clearInterval(this.tick);
 		await this.subscriber?.close();
 	}

@@ -86,7 +86,7 @@ export class GatewayService
 	}
 
 	async onApplicationShutdown(): Promise<void> {
-		super.onApplicationShutdown();
+		await super.onApplicationShutdown();
 
 		if (this.pingInterval) clearInterval(this.pingInterval);
 
