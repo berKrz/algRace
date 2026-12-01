@@ -55,23 +55,42 @@ describe('Referee integration', () => {
 			.insert(schema.roundAlgorithms)
 			.values({ roundId, algorithm: 'bubble' });
 
-		// Simulate a Sorter completing: wait past warmup, then write
-		// execution_time. The UPDATE fires NOTIFY, Referee wakes, resolves.
-		await new Promise((r) => setTimeout(r, WARMUP_MS + 50));
-		await env.db
-			.update(schema.roundAlgorithms)
-			.set({ executionTime: '100 milliseconds' })
-			.where(
-				and(
-					eq(schema.roundAlgorithms.roundId, roundId),
-					eq(schema.roundAlgorithms.algorithm, 'bubble')
-				)
-			);
+		// Simulate a live Sorter: heartbeat through warmup, then finish after
+		// it by writing execution_time. The UPDATE fires NOTIFY, the Referee
+		// wakes and resolves. The heartbeats matter: once warmup ends, the
+		// Referee treats an algorithm with no recent heartbeat as dead, so
+		// without them a tick landing between the end of warmup and the
+		// UPDATE would resolve the round as no-winner.
+		const heartbeat = setInterval(() => {
+			env.sns
+				.publish(TOPICS.ALGORITHM_PROGRESS, {
+					round_id: roundId,
+					algorithm: 'bubble',
+					progress: 50
+				})
+				.catch(() => {});
+		}, HEARTBEAT_WINDOW_MS / 4);
 
-		const round = await waitFor(async () => {
-			const r = await readRound(env.db, roundId);
-			return r.finishedAt ? r : null;
-		});
+		let round;
+		try {
+			await new Promise((r) => setTimeout(r, WARMUP_MS + 50));
+			await env.db
+				.update(schema.roundAlgorithms)
+				.set({ executionTime: '100 milliseconds' })
+				.where(
+					and(
+						eq(schema.roundAlgorithms.roundId, roundId),
+						eq(schema.roundAlgorithms.algorithm, 'bubble')
+					)
+				);
+
+			round = await waitFor(async () => {
+				const r = await readRound(env.db, roundId);
+				return r.finishedAt ? r : null;
+			});
+		} finally {
+			clearInterval(heartbeat);
+		}
 
 		expect(round.winnerAlgorithm).toBe('bubble');
 		expect(round.finishedAt).not.toBeNull();
