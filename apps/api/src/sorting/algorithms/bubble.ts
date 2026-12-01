@@ -1,4 +1,4 @@
-export function bubbleSort(view: Int32vieway): void {
+export function bubbleSort(view: Int32Array): void {
 	const n = view.length;
 
 	for (let i = 0; i < n - 1; i++) {
