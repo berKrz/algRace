@@ -13,8 +13,12 @@ import * as schema from '@/database/schema';
 import { TOPICS } from '@/messaging/topics';
 
 import {
+	readRound,
+	seedRound,
 	setupIntegrationApp,
+	teardownIntegrationApp,
 	truncateAll,
+	waitFor,
 	type IntegrationEnv
 } from './helpers';
 
@@ -25,72 +29,23 @@ describe('Referee integration', () => {
 	let env: IntegrationEnv;
 
 	beforeAll(async () => {
-		// Must be set before AppModule compiles - EnvSchema reads them then.
-		process.env.REFEREE_WARMUP_MS = String(WARMUP_MS);
-		process.env.REFEREE_HEARTBEAT_WINDOW_MS = String(HEARTBEAT_WINDOW_MS);
-		env = await setupIntegrationApp();
+		env = await setupIntegrationApp({
+			REFEREE_WARMUP_MS: String(WARMUP_MS),
+			REFEREE_HEARTBEAT_WINDOW_MS: String(HEARTBEAT_WINDOW_MS)
+		});
 	}, 30_000);
 
 	afterAll(async () => {
-		await env?.app.close();
+		await teardownIntegrationApp(env);
 	});
 
 	beforeEach(async () => {
 		await truncateAll(env.db);
 	});
 
-	function makeRoomCode(): string {
-		const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
-		return Array.from(
-			{ length: 6 },
-			() => alphabet[Math.floor(Math.random() * alphabet.length)]
-		).join('');
-	}
-
 	async function seedOpenRound(): Promise<string> {
-		const [room] = await env.db
-			.insert(schema.rooms)
-			.values({
-				code: makeRoomCode(),
-				roundsTotal: 5
-			})
-			.returning();
-		const [round] = await env.db
-			.insert(schema.rounds)
-			.values({
-				roomId: room.id,
-				number: 1,
-				datasetSeed: 42,
-				datasetSize: 10,
-				distributionType: 'random',
-				valueRangeMin: 0,
-				valueRangeMax: 100,
-				startedAt: new Date()
-			})
-			.returning();
+		const { round } = await seedRound(env.db, { startedAt: new Date() });
 		return round.id;
-	}
-
-	async function readRound(roundId: string) {
-		const [row] = await env.db
-			.select()
-			.from(schema.rounds)
-			.where(eq(schema.rounds.id, roundId));
-		return row;
-	}
-
-	async function waitFor<T>(
-		check: () => Promise<T | null | undefined>,
-		timeout = 3000,
-		interval = 25
-	): Promise<T> {
-		const start = Date.now();
-		while (Date.now() - start < timeout) {
-			const result = await check();
-			if (result !== null && result !== undefined) return result;
-			await new Promise((r) => setTimeout(r, interval));
-		}
-		throw new Error(`waitFor timed out after ${timeout}ms`);
 	}
 
 	test('resolves a round when an algorithm finishes', async () => {
@@ -114,7 +69,7 @@ describe('Referee integration', () => {
 			);
 
 		const round = await waitFor(async () => {
-			const r = await readRound(roundId);
+			const r = await readRound(env.db, roundId);
 			return r.finishedAt ? r : null;
 		});
 
@@ -143,14 +98,14 @@ describe('Referee integration', () => {
 		// Poll for most of the warmup window - finishedAt must stay null.
 		const assertNullUntil = Date.now() + WARMUP_MS - 100;
 		while (Date.now() < assertNullUntil) {
-			const r = await readRound(roundId);
+			const r = await readRound(env.db, roundId);
 			expect(r.finishedAt).toBeNull();
 			await new Promise((res) => setTimeout(res, 25));
 		}
 
 		// Past warmup - next tick (or the one after) should resolve.
 		const round = await waitFor(async () => {
-			const r = await readRound(roundId);
+			const r = await readRound(env.db, roundId);
 			return r.finishedAt ? r : null;
 		});
 
@@ -178,7 +133,7 @@ describe('Referee integration', () => {
 		}
 
 		const round = await waitFor(async () => {
-			const r = await readRound(roundId);
+			const r = await readRound(env.db, roundId);
 			return r.finishedAt ? r : null;
 		}, 5000);
 
