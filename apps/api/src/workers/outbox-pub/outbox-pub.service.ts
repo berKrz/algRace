@@ -22,6 +22,7 @@ export class OutboxPubService
 	implements OnApplicationBootstrap, OnApplicationShutdown
 {
 	private subscriber?: Subscriber;
+	private sweep?: ReturnType<typeof setInterval>;
 	private draining = false;
 	private pending = false;
 
@@ -53,11 +54,21 @@ export class OutboxPubService
 
 		this.logger.info('listening for outbox notifications');
 
+		// NOTIFY is the fast path. The sweep retries rows whose publish
+		// failed: without it they'd wait for the next outbox insert, which
+		// is the next round's resolution - and the host won't advance one
+		// until this round's round.finished arrives.
+		this.sweep = setInterval(
+			() => this.schedule(),
+			this.env.OUTBOX_SWEEP_INTERVAL_MS
+		);
+
 		// Catch up on any rows that landed while we were down.
 		this.schedule();
 	}
 
 	async onApplicationShutdown(): Promise<void> {
+		if (this.sweep) clearInterval(this.sweep);
 		await this.subscriber?.close();
 	}
 

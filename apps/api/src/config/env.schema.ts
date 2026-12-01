@@ -1,3 +1,7 @@
+// The decorators below emit design-type metadata through Reflect.metadata
+// Imported here so the schema also loads outside Nest (the Sorter)
+import 'reflect-metadata';
+
 import { Type } from 'class-transformer';
 import {
 	IsString,
@@ -6,8 +10,7 @@ import {
 	IsIn,
 	IsUrl,
 	IsInt,
-	Min,
-	isNotEmpty
+	Min
 } from 'class-validator';
 
 export class EnvSchema {
@@ -38,6 +41,12 @@ export class EnvSchema {
 	@Min(0)
 	@Type(() => Number)
 	REFEREE_HEARTBEAT_WINDOW_MS: number = 1000;
+
+	@IsOptional()
+	@IsInt()
+	@Min(1)
+	@Type(() => Number)
+	OUTBOX_SWEEP_INTERVAL_MS: number = 5000;
 
 	@IsOptional()
 	@IsString()
