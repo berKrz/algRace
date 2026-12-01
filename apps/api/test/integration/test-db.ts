@@ -54,7 +54,7 @@ function names() {
 }
 
 /**
- * Run `fn` with a connection to the server's `postgres` database — CREATE
+ * Run `fn` with a connection to the server's `postgres` database - CREATE
  * and DROP DATABASE can't target the database they're connected to.
  */
 async function withAdmin<T>(fn: (admin: Client) => Promise<T>): Promise<T> {
@@ -125,7 +125,7 @@ export async function dropSuiteDatabase(name: string): Promise<void> {
 }
 
 /**
- * Drop suite databases nobody is connected to — what crashed suites left
+ * Drop suite databases nobody is connected to - what crashed suites left
  * behind. A live suite holds connections for its whole life (the app's pool
  * and the pg-listen subscribers), so a database with none is unused. That
  * also keeps a run in another terminal safe: its databases have
@@ -152,7 +152,7 @@ export async function dropOrphanSuiteDatabases(): Promise<string[]> {
 				await admin.query(`DROP DATABASE IF EXISTS ${quoteIdent(datname)}`);
 				dropped.push(datname);
 			} catch {
-				// Gained a connection since the check — it's in use; leave it.
+				// Gained a connection since the check - it's in use; leave it.
 			}
 		}
 		return dropped;

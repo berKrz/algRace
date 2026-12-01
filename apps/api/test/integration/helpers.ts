@@ -173,7 +173,7 @@ export async function teardownIntegrationApp(
  * always refers to a since-truncated round, which every consumer drops:
  * the Referee never evaluates it, the Gateway has no room to route it to,
  * and the Settler drops round.resolved for missing rounds. Suites can't see
- * each other's messages at all — each has its own queues.
+ * each other's messages at all - each has its own queues.
  *
  * processed_events has no foreign key to outbox, so CASCADE doesn't reach
  * it and it has to be listed explicitly.
