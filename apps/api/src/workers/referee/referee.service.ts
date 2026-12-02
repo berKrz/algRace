@@ -5,12 +5,13 @@ import {
 	OnApplicationShutdown
 } from '@nestjs/common';
 import { SQSClient } from '@aws-sdk/client-sqs';
+import { Transactional, TransactionHost } from '@nestjs-cls/transactional';
 import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 import type { Subscriber } from 'pg-listen';
 
 import { EnvSchema } from '@/config/env.schema';
-import { DRIZZLE, type Database } from '@/database/drizzle.provider';
+import type { DrizzleAdapter } from '@/database/drizzle.provider';
 import { createPgListener } from '@/database/pg-listen.factory';
 import * as schema from '@/database/schema';
 import { ProgressMessage } from '@/messaging/messages';
@@ -37,7 +38,7 @@ export class RefereeService
 		sqs: SQSClient,
 		@Inject(QUEUE_URLS) queueUrls: QueueUrlMap,
 		@Inject(EnvSchema) private readonly env: EnvSchema,
-		@Inject(DRIZZLE) private readonly db: Database,
+		private readonly txHost: TransactionHost<DrizzleAdapter>,
 		private readonly pinoLogger: PinoLogger
 	) {
 		super(
@@ -102,7 +103,7 @@ export class RefereeService
 		try {
 			do {
 				this.pending = false;
-				const openRounds = await this.db
+				const openRounds = await this.txHost.tx
 					.select({ id: schema.rounds.id, startedAt: schema.rounds.startedAt })
 					.from(schema.rounds)
 					.where(
@@ -125,7 +126,7 @@ export class RefereeService
 		const now = Date.now();
 		if (now - startedAt.getTime() < this.env.REFEREE_WARMUP_MS) return;
 
-		const rows = await this.db
+		const rows = await this.txHost.tx
 			.select({
 				algorithm: schema.roundAlgorithms.algorithm,
 				executionTime: schema.roundAlgorithms.executionTime
@@ -147,41 +148,48 @@ export class RefereeService
 	}
 
 	private async resolve(roundId: string): Promise<void> {
-		await this.db.transaction(async (tx) => {
-			const [winnerRow] = await tx
-				.select({ algorithm: schema.roundAlgorithms.algorithm })
-				.from(schema.roundAlgorithms)
-				.where(
-					and(
-						eq(schema.roundAlgorithms.roundId, roundId),
-						isNotNull(schema.roundAlgorithms.executionTime)
-					)
+		await this.commitResolution(roundId);
+		this.lastSeen.delete(roundId);
+	}
+
+	/**
+	 * Winner, finished_at and the outbox row in one transaction, applied only
+	 * if the round is still unresolved: two evaluations racing resolve once
+	 */
+	@Transactional()
+	private async commitResolution(roundId: string): Promise<void> {
+		const tx = this.txHost.tx;
+		const [winnerRow] = await tx
+			.select({ algorithm: schema.roundAlgorithms.algorithm })
+			.from(schema.roundAlgorithms)
+			.where(
+				and(
+					eq(schema.roundAlgorithms.roundId, roundId),
+					isNotNull(schema.roundAlgorithms.executionTime)
 				)
-				.orderBy(asc(schema.roundAlgorithms.executionTime))
-				.limit(1);
+			)
+			.orderBy(asc(schema.roundAlgorithms.executionTime))
+			.limit(1);
 
-			const winnerAlgorithm = winnerRow?.algorithm ?? null;
+		const winnerAlgorithm = winnerRow?.algorithm ?? null;
 
-			const updated = await tx
-				.update(schema.rounds)
-				.set({ winnerAlgorithm, finishedAt: new Date() })
-				.where(
-					and(eq(schema.rounds.id, roundId), isNull(schema.rounds.finishedAt))
-				)
-				.returning({ id: schema.rounds.id });
+		const updated = await tx
+			.update(schema.rounds)
+			.set({ winnerAlgorithm, finishedAt: new Date() })
+			.where(
+				and(eq(schema.rounds.id, roundId), isNull(schema.rounds.finishedAt))
+			)
+			.returning({ id: schema.rounds.id });
 
-			if (updated.length === 0) return;
+		if (updated.length === 0) return;
 
-			await tx.insert(schema.outbox).values({
-				payload: { round_id: roundId, winner_algorithm: winnerAlgorithm }
-			});
-
-			this.pinoLogger.info(
-				{ round_id: roundId, winner_algorithm: winnerAlgorithm },
-				'round resolved'
-			);
+		await tx.insert(schema.outbox).values({
+			payload: { round_id: roundId, winner_algorithm: winnerAlgorithm }
 		});
 
-		this.lastSeen.delete(roundId);
+		this.pinoLogger.info(
+			{ round_id: roundId, winner_algorithm: winnerAlgorithm },
+			'round resolved'
+		);
 	}
 }

@@ -1,8 +1,12 @@
 import { Module } from '@nestjs/common';
+import { ClsPluginTransactional } from '@nestjs-cls/transactional';
+import { TransactionalAdapterDrizzleOrm } from '@nestjs-cls/transactional-adapter-drizzle-orm';
+import { ClsModule } from 'nestjs-cls';
 
 import { AppConfigModule } from './config/config.module';
 import { AppLoggerModule } from './common/logger/logger.module';
 import { DatabaseModule } from './database/database.module';
+import { DRIZZLE } from './database/drizzle.provider';
 import { MessagingModule } from './messaging/messaging.module';
 import { HealthModule } from './health/health.module';
 import { SorterModule } from './sorter/sorter.module';
@@ -17,6 +21,20 @@ import { SettlerModule } from './workers/settler/settler.module';
 		AppConfigModule,
 		AppLoggerModule,
 		DatabaseModule,
+		// Only for @Transactional: no request middleware is mounted. A
+		// transaction opens its own context when none is active, so queue
+		// handlers, NOTIFY callbacks and timers need nothing extra
+		ClsModule.forRoot({
+			global: true,
+			plugins: [
+				new ClsPluginTransactional({
+					imports: [DatabaseModule],
+					adapter: new TransactionalAdapterDrizzleOrm({
+						drizzleInstanceToken: DRIZZLE
+					})
+				})
+			]
+		}),
 		MessagingModule,
 		HealthModule,
 		SorterModule,

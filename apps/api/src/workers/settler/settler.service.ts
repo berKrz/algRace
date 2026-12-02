@@ -2,12 +2,13 @@ import { rm } from 'node:fs/promises';
 
 import { Inject, Injectable } from '@nestjs/common';
 import { SQSClient } from '@aws-sdk/client-sqs';
+import { Transactional, TransactionHost } from '@nestjs-cls/transactional';
 import { asc, eq, sql } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 
 import { referencePath } from '@/common/reference-file';
 import { EnvSchema } from '@/config/env.schema';
-import { DRIZZLE, type Database } from '@/database/drizzle.provider';
+import type { DrizzleAdapter } from '@/database/drizzle.provider';
 import * as schema from '@/database/schema';
 import { RoundResolvedMessage } from '@/messaging/messages';
 import { QUEUE_URLS, type QueueUrlMap } from '@/messaging/messaging.tokens';
@@ -16,15 +17,13 @@ import { QUEUES } from '@/messaging/topics';
 import { GatewayService } from '@/workers/gateway/gateway.service';
 import type { AlgorithmResult } from '@/workers/gateway/messages';
 
-type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
-
 @Injectable()
 export class SettlerService extends SqsConsumer<RoundResolvedMessage> {
 	constructor(
 		sqs: SQSClient,
 		@Inject(QUEUE_URLS) queueUrls: QueueUrlMap,
 		@Inject(EnvSchema) private readonly env: EnvSchema,
-		@Inject(DRIZZLE) private readonly db: Database,
+		private readonly txHost: TransactionHost<DrizzleAdapter>,
 		private readonly gateway: GatewayService,
 		private readonly pinoLogger: PinoLogger
 	) {
@@ -57,26 +56,7 @@ export class SettlerService extends SqsConsumer<RoundResolvedMessage> {
 	protected async handle(payload: RoundResolvedMessage): Promise<void> {
 		const log = { round_id: payload.round_id, outbox_id: payload.outbox_id };
 
-		const result = await this.db.transaction(async (tx) => {
-			const [round] = await tx
-				.select({ roomId: schema.rounds.roomId })
-				.from(schema.rounds)
-				.where(eq(schema.rounds.id, payload.round_id));
-			if (!round) return null;
-
-			const claimed = await tx
-				.insert(schema.processedEvents)
-				.values({ outboxId: payload.outbox_id, consumer: 'settler' })
-				.onConflictDoNothing()
-				.returning({ outboxId: schema.processedEvents.outboxId });
-
-			// Phase 7: settlement writes go here, guarded by claimed.length > 0.
-
-			// Read on duplicates too: every broadcast carries the results.
-			const results = await this.readResults(tx, payload.round_id);
-
-			return { roomId: round.roomId, fresh: claimed.length > 0, results };
-		});
+		const result = await this.claim(payload);
 
 		if (!result) {
 			// Round already cleaned up (e.g. a redelivery after last-round
@@ -118,20 +98,41 @@ export class SettlerService extends SqsConsumer<RoundResolvedMessage> {
 		);
 	}
 
+	/** Step 1: null if the round no longer exists */
+	@Transactional()
+	private async claim(payload: RoundResolvedMessage) {
+		const tx = this.txHost.tx;
+		const [round] = await tx
+			.select({ roomId: schema.rounds.roomId })
+			.from(schema.rounds)
+			.where(eq(schema.rounds.id, payload.round_id));
+		if (!round) return null;
+
+		const claimed = await tx
+			.insert(schema.processedEvents)
+			.values({ outboxId: payload.outbox_id, consumer: 'settler' })
+			.onConflictDoNothing()
+			.returning({ outboxId: schema.processedEvents.outboxId });
+
+		// Phase 7: settlement writes go here, guarded by claimed.length > 0.
+
+		// Read on duplicates too: every broadcast carries the results.
+		const results = await this.readResults(payload.round_id);
+
+		return { roomId: round.roomId, fresh: claimed.length > 0, results };
+	}
+
 	/**
 	 * Every algorithm of the round with its execution time in milliseconds,
 	 * fastest first, unfinished (null) last. The interval is converted in SQL:
 	 * drizzle returns `interval` columns as Postgres' text form.
 	 */
-	private async readResults(
-		tx: Transaction,
-		roundId: string
-	): Promise<AlgorithmResult[]> {
+	private async readResults(roundId: string): Promise<AlgorithmResult[]> {
 		const executionMs = sql<
 			number | null
 		>`(extract(epoch from ${schema.roundAlgorithms.executionTime}) * 1000)::float8`;
 
-		return tx
+		return this.txHost.tx
 			.select({
 				algorithm: schema.roundAlgorithms.algorithm,
 				execution_ms: executionMs

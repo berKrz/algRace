@@ -1,12 +1,12 @@
 import {
 	ConflictException,
-	Inject,
 	Injectable,
 	NotFoundException
 } from '@nestjs/common';
+import { Transactional, TransactionHost } from '@nestjs-cls/transactional';
 import { eq } from 'drizzle-orm';
 
-import { DRIZZLE, type Database } from '@/database/drizzle.provider';
+import type { DrizzleAdapter } from '@/database/drizzle.provider';
 import * as schema from '@/database/schema';
 import { SorterSpawnerService } from '@/sorter/sorter-spawner.service';
 import type { DistributionType } from '@/sorting/dataset';
@@ -17,7 +17,7 @@ import { RoundPrepService } from './round-prep.service';
 @Injectable()
 export class RoundsService {
 	constructor(
-		@Inject(DRIZZLE) private readonly db: Database,
+		private readonly txHost: TransactionHost<DrizzleAdapter>,
 		private readonly sorter: SorterSpawnerService,
 		private readonly gateway: GatewayService,
 		private readonly prep: RoundPrepService
@@ -32,7 +32,7 @@ export class RoundsService {
 	 *   4. Register round -> room with Gateway, then fork the Sorter.
 	 */
 	async advance(roundId: string): Promise<void> {
-		const [round] = await this.db
+		const [round] = await this.txHost.tx
 			.select()
 			.from(schema.rounds)
 			.where(eq(schema.rounds.id, roundId));
@@ -51,28 +51,33 @@ export class RoundsService {
 			range: { min: round.valueRangeMin, max: round.valueRangeMax }
 		});
 
-		await this.db.transaction(async (tx) => {
-			const [reread] = await tx
-				.select({ startedAt: schema.rounds.startedAt })
-				.from(schema.rounds)
-				.where(eq(schema.rounds.id, roundId));
-
-			if (reread?.startedAt !== null) {
-				throw new ConflictException(`Round ${roundId} already advanced`);
-			}
-
-			await tx
-				.update(schema.rounds)
-				.set({ startedAt: new Date() })
-				.where(eq(schema.rounds.id, roundId));
-
-			await tx.insert(schema.roundAlgorithms).values({
-				roundId,
-				algorithm: 'bubble'
-			});
-		});
+		await this.start(roundId);
 
 		this.gateway.registerRound(roundId, round.roomId);
 		this.sorter.spawn(roundId, 'bubble');
+	}
+
+	/** Step 3: mark the round started and register its algorithms */
+	@Transactional()
+	private async start(roundId: string): Promise<void> {
+		const tx = this.txHost.tx;
+		const [reread] = await tx
+			.select({ startedAt: schema.rounds.startedAt })
+			.from(schema.rounds)
+			.where(eq(schema.rounds.id, roundId));
+
+		if (reread?.startedAt !== null) {
+			throw new ConflictException(`Round ${roundId} already advanced`);
+		}
+
+		await tx
+			.update(schema.rounds)
+			.set({ startedAt: new Date() })
+			.where(eq(schema.rounds.id, roundId));
+
+		await tx.insert(schema.roundAlgorithms).values({
+			roundId,
+			algorithm: 'bubble'
+		});
 	}
 }
