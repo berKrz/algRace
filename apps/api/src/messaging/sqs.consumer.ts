@@ -1,7 +1,7 @@
 import { OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
 import {
 	ChangeMessageVisibilityCommand,
-	DeleteMessageCommand,
+	DeleteMessageBatchCommand,
 	Message,
 	ReceiveMessageCommand,
 	SQSClient
@@ -83,6 +83,9 @@ export abstract class SqsConsumer<T extends object>
 				continue;
 			}
 
+			// Deleted together once the batch is done
+			// If the process dies first they're redelivered, which every consumer tolerates
+			const done: Message[] = [];
 			for (let i = 0; i < messages.length; i++) {
 				if (!this.running) {
 					// The batch landed just as shutdown began. Hand back what
@@ -96,12 +99,7 @@ export abstract class SqsConsumer<T extends object>
 				try {
 					const payload = this.parse(message);
 					if (payload) await this.handle(payload);
-					await this.sqs.send(
-						new DeleteMessageCommand({
-							QueueUrl: queueUrl,
-							ReceiptHandle: message.ReceiptHandle
-						})
-					);
+					done.push(message);
 				} catch (err) {
 					this.logger.error(
 						{ err, messageId: message.MessageId },
@@ -109,9 +107,41 @@ export abstract class SqsConsumer<T extends object>
 					);
 				}
 			}
+			await this.delete(queueUrl, done);
 		}
 
 		this.logger.info(`Stopped polling ${this.queueName}`);
+	}
+
+	/**
+	 * One DeleteMessageBatch for a whole receive (at most 10 messages, the
+	 * batch limit). A failed delete only means a redelivery, so it's logged,
+	 * not retried.
+	 */
+	private async delete(queueUrl: string, messages: Message[]): Promise<void> {
+		if (messages.length === 0) return;
+		try {
+			const { Failed } = await this.sqs.send(
+				new DeleteMessageBatchCommand({
+					QueueUrl: queueUrl,
+					Entries: messages.map((message, i) => ({
+						Id: String(i),
+						ReceiptHandle: message.ReceiptHandle
+					}))
+				})
+			);
+			if (Failed?.length) {
+				this.logger.warn(
+					{ failed: Failed },
+					'Some deletes failed; those messages will be redelivered'
+				);
+			}
+		} catch (err) {
+			this.logger.warn(
+				{ err, count: messages.length },
+				'Batch delete failed; messages will be redelivered'
+			);
+		}
 	}
 
 	/** The message's payload, or null (logged) if it's malformed */
