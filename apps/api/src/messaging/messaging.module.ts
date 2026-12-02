@@ -1,4 +1,4 @@
-import { Global, Module, OnModuleInit, Logger, Inject } from '@nestjs/common';
+import { Global, Module, OnModuleInit, Inject } from '@nestjs/common';
 import {
 	SNSClient,
 	CreateTopicCommand,
@@ -12,6 +12,7 @@ import {
 	GetQueueAttributesCommand,
 	SetQueueAttributesCommand
 } from '@aws-sdk/client-sqs';
+import { PinoLogger } from 'nestjs-pino';
 
 import { EnvSchema } from '@/config/env.schema';
 import { TOPICS, QUEUES, QUEUE_SUBSCRIPTIONS, resourcePrefix } from './topics';
@@ -57,19 +58,20 @@ import {
 	exports: [SNSClient, SQSClient, TOPIC_ARNS, QUEUE_URLS, SnsPublisher]
 })
 export class MessagingModule implements OnModuleInit {
-	private readonly logger = new Logger(MessagingModule.name);
-
 	constructor(
 		private readonly sns: SNSClient,
 		private readonly sqs: SQSClient,
 		@Inject(TOPIC_ARNS) private readonly topicArns: TopicArnMap,
-		@Inject(QUEUE_URLS) private readonly queueUrls: QueueUrlMap
-	) {}
+		@Inject(QUEUE_URLS) private readonly queueUrls: QueueUrlMap,
+		private readonly logger: PinoLogger
+	) {
+		this.logger.setContext(MessagingModule.name);
+	}
 
 	async onModuleInit(): Promise<void> {
 		const prefix = resourcePrefix();
 		if (prefix) {
-			this.logger.log(`Provisioning with resource prefix "${prefix}"`);
+			this.logger.info(`Provisioning with resource prefix "${prefix}"`);
 		}
 
 		for (const name of Object.values(TOPICS)) {
@@ -80,7 +82,7 @@ export class MessagingModule implements OnModuleInit {
 				throw new Error(`SNS CreateTopic returned no ARN for ${name}`);
 
 			this.topicArns.set(name, TopicArn);
-			this.logger.log(`Topic ready: ${prefix}${name}`);
+			this.logger.info(`Topic ready: ${prefix}${name}`);
 		}
 
 		for (const name of Object.values(QUEUES)) {
@@ -91,7 +93,7 @@ export class MessagingModule implements OnModuleInit {
 				throw new Error(`SQS CreateQueue returned no URL for ${name}`);
 
 			this.queueUrls.set(name, QueueUrl);
-			this.logger.log(`Queue ready: ${prefix}${name}`);
+			this.logger.info(`Queue ready: ${prefix}${name}`);
 		}
 
 		for (const [queueName, topicName] of Object.entries(QUEUE_SUBSCRIPTIONS)) {
@@ -155,7 +157,7 @@ export class MessagingModule implements OnModuleInit {
 				})
 			);
 
-			this.logger.log(`Subscribed: ${queueName} → ${topicName}`);
+			this.logger.info(`Subscribed: ${queueName} → ${topicName}`);
 		}
 	}
 
