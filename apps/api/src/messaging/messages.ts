@@ -1,9 +1,6 @@
 import { IsIn, IsInt, IsUUID, Max, Min, ValidateIf } from 'class-validator';
 
-import { algorithmEnum } from '@/database/schema';
-import type { AlgorithmName } from '@/sorting/algorithms';
-
-const ALGORITHMS = algorithmEnum.enumValues;
+import { ALGORITHM_NAMES, type AlgorithmName } from '@/sorting/algorithms';
 
 /**
  * Payloads carried by the SNS topics, as their consumers receive them
@@ -18,7 +15,7 @@ export class ProgressMessage {
 	@IsUUID()
 	round_id!: string;
 
-	@IsIn(ALGORITHMS)
+	@IsIn(ALGORITHM_NAMES)
 	algorithm!: AlgorithmName;
 
 	@IsInt()
@@ -37,7 +34,7 @@ export class RoundResolvedMessage {
 
 	// Present but null when every algorithm died
 	@ValidateIf((_, value) => value !== null)
-	@IsIn(ALGORITHMS)
+	@IsIn(ALGORITHM_NAMES)
 	winner_algorithm!: AlgorithmName | null;
 
 	@IsUUID()
