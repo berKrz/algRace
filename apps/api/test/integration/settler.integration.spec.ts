@@ -8,7 +8,10 @@ import {
 	test
 } from 'bun:test';
 
-import { SendMessageCommand } from '@aws-sdk/client-sqs';
+import {
+	GetQueueAttributesCommand,
+	SendMessageCommand
+} from '@aws-sdk/client-sqs';
 
 import { referencePath } from '@/common/reference-file';
 import * as schema from '@/database/schema';
@@ -118,5 +121,67 @@ describe('Settler integration', () => {
 
 		const refFile = Bun.file(refPath);
 		await waitFor(async () => ((await refFile.exists()) ? null : true));
+	}, 15_000);
+	test('malformed messages are dropped, not redelivered', async () => {
+		const now = new Date();
+		const { room, round } = await seedRound(env.db, {
+			startedAt: now,
+			finishedAt: now,
+			winnerAlgorithm: 'bubble'
+		});
+		ws = await connectWs(env.port, room.code);
+		const client = ws;
+
+		const queueUrl = env.queueUrls.get(QUEUES.SETTLER_ROUND_RESOLVED)!;
+		const bodies = [
+			'not json',
+			'[]',
+			JSON.stringify({ round_id: round.id, winner_algorithm: 'bubble' }),
+			JSON.stringify({
+				round_id: 'nope',
+				winner_algorithm: 'bogosort',
+				outbox_id: crypto.randomUUID()
+			}),
+			// A valid one behind them still gets through
+			JSON.stringify({
+				round_id: round.id,
+				winner_algorithm: null,
+				outbox_id: crypto.randomUUID()
+			})
+		];
+		for (const body of bodies) {
+			await env.sqs.send(
+				new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: body })
+			);
+		}
+
+		await waitFor(() =>
+			client.messages.some(
+				(m) =>
+					isFinished(m) &&
+					m.round_id === round.id &&
+					m.winner_algorithm === null
+			)
+				? true
+				: null
+		);
+
+		// Every message left the queue. A malformed one that threw instead
+		// would sit in flight until its visibility timeout, then come back.
+		await waitFor(async () => {
+			const { Attributes } = await env.sqs.send(
+				new GetQueueAttributesCommand({
+					QueueUrl: queueUrl,
+					AttributeNames: [
+						'ApproximateNumberOfMessages',
+						'ApproximateNumberOfMessagesNotVisible'
+					]
+				})
+			);
+			return Attributes?.ApproximateNumberOfMessages === '0' &&
+				Attributes?.ApproximateNumberOfMessagesNotVisible === '0'
+				? true
+				: null;
+		});
 	}, 15_000);
 });

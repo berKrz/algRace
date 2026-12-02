@@ -8,23 +8,20 @@ import {
 	OnApplicationShutdown
 } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
-import { SQSClient, type Message } from '@aws-sdk/client-sqs';
+import { SQSClient } from '@aws-sdk/client-sqs';
 import { eq } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 import { WebSocket, WebSocketServer } from 'ws';
 
 import { DRIZZLE, type Database } from '@/database/drizzle.provider';
 import * as schema from '@/database/schema';
+import { ProgressMessage } from '@/messaging/messages';
 import { QUEUE_URLS, type QueueUrlMap } from '@/messaging/messaging.tokens';
 import { SqsConsumer } from '@/messaging/sqs.consumer';
 import { QUEUES } from '@/messaging/topics';
 import type { AlgorithmName } from '@/sorting/algorithms';
 
-import type {
-	AlgorithmResult,
-	ProgressMessage,
-	ServerMessage
-} from './messages';
+import type { AlgorithmResult, ServerMessage } from './messages';
 
 const PING_INTERVAL_MS = 30_000;
 const WS_PATH_PATTERN = /^\/ws\/([A-Za-z0-9]{6})$/;
@@ -37,7 +34,7 @@ interface ConnMeta {
 
 @Injectable()
 export class GatewayService
-	extends SqsConsumer
+	extends SqsConsumer<ProgressMessage>
 	implements OnApplicationBootstrap, OnApplicationShutdown
 {
 	private wss?: WebSocketServer;
@@ -60,7 +57,13 @@ export class GatewayService
 		private readonly httpAdapterHost: HttpAdapterHost,
 		private readonly pinoLogger: PinoLogger
 	) {
-		super(QUEUES.GATEWAY_ALGORITHM_PROGRESS, sqs, queueUrls, pinoLogger);
+		super(
+			QUEUES.GATEWAY_ALGORITHM_PROGRESS,
+			ProgressMessage,
+			sqs,
+			queueUrls,
+			pinoLogger
+		);
 		this.pinoLogger.setContext(GatewayService.name);
 	}
 
@@ -142,12 +145,7 @@ export class GatewayService
 		});
 	}
 
-	// RawMessageDelivery is set on this subscription (see MessagingModule),
-	// so SQS gives us the raw payload directly.
-	protected async handle(message: Message): Promise<void> {
-		if (!message.Body) return;
-		const payload = JSON.parse(message.Body) as ProgressMessage;
-
+	protected async handle(payload: ProgressMessage): Promise<void> {
 		const roomId = this.roundToRoom.get(payload.round_id);
 		if (!roomId) {
 			// Round not registered here - superseded by the room's next round,

@@ -1,8 +1,4 @@
-import {
-	Inject,
-	OnApplicationBootstrap,
-	OnApplicationShutdown
-} from '@nestjs/common';
+import { OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
 import {
 	ChangeMessageVisibilityCommand,
 	DeleteMessageCommand,
@@ -10,12 +6,19 @@ import {
 	ReceiveMessageCommand,
 	SQSClient
 } from '@aws-sdk/client-sqs';
+import { plainToInstance, type ClassConstructor } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { PinoLogger } from 'nestjs-pino';
 
-import { QUEUE_URLS, type QueueUrlMap } from './messaging.tokens';
+import type { QueueUrlMap } from './messaging.tokens';
 import { QueueName } from './topics';
 
-export abstract class SqsConsumer
+/**
+ * Polls one queue and hands each message's validated payload to `handle`
+ *
+ * A body that isn't valid JSON or doesn't match `payloadType` is logged and deleted
+ */
+export abstract class SqsConsumer<T extends object>
 	implements OnApplicationBootstrap, OnApplicationShutdown
 {
 	private running = false;
@@ -24,14 +27,18 @@ export abstract class SqsConsumer
 
 	constructor(
 		private readonly queueName: QueueName,
+		private readonly payloadType: ClassConstructor<T>,
 		private readonly sqs: SQSClient,
-		@Inject(QUEUE_URLS) private readonly queueUrls: QueueUrlMap,
+		// No @Inject here: this class is never built by DI, and Nest's
+		// parameter decorators are inherited by index, so one here would
+		// silently rewire the subclass parameter at the same position
+		private readonly queueUrls: QueueUrlMap,
 		protected readonly logger: PinoLogger
 	) {
 		this.logger.setContext(SqsConsumer.name);
 	}
 
-	protected abstract handle(message: Message): Promise<void>;
+	protected abstract handle(payload: T): Promise<void>;
 
 	onApplicationBootstrap(): void {
 		this.running = true;
@@ -87,7 +94,8 @@ export abstract class SqsConsumer
 
 				const message = messages[i];
 				try {
-					await this.handle(message);
+					const payload = this.parse(message);
+					if (payload) await this.handle(payload);
 					await this.sqs.send(
 						new DeleteMessageCommand({
 							QueueUrl: queueUrl,
@@ -104,6 +112,37 @@ export abstract class SqsConsumer
 		}
 
 		this.logger.info(`Stopped polling ${this.queueName}`);
+	}
+
+	/** The message's payload, or null (logged) if it's malformed */
+	private parse(message: Message): T | null {
+		let body: unknown;
+		try {
+			body = JSON.parse(message.Body ?? '');
+		} catch {
+			this.logger.warn(
+				{ messageId: message.MessageId },
+				'Dropping message: body is not JSON'
+			);
+			return null;
+		}
+
+		const isObject =
+			typeof body === 'object' && body !== null && !Array.isArray(body);
+		const payload = isObject ? plainToInstance(this.payloadType, body) : null;
+		const errors = payload ? validateSync(payload) : [];
+		if (!payload || errors.length > 0) {
+			this.logger.warn(
+				{
+					messageId: message.MessageId,
+					body,
+					errors: errors.map((e) => e.toString(false, true))
+				},
+				`Dropping message: not a valid ${this.payloadType.name}`
+			);
+			return null;
+		}
+		return payload;
 	}
 
 	private async release(queueUrl: string, messages: Message[]): Promise<void> {

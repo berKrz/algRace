@@ -1,13 +1,5 @@
 import type { AlgorithmName } from '@/sorting/algorithms';
 
-//Payload shape for the `algorithm-progress` SNS topic
-//Published by the Sorter, consumed here (WS fan-out) and by the Referee (heartbeats)
-export interface ProgressMessage {
-	round_id: string;
-	algorithm: AlgorithmName;
-	progress: number;
-}
-
 /**
  * One algorithm's outcome in `round.finished`. `execution_ms` is null when
  * the algorithm never finished (killed, crashed, timed out)

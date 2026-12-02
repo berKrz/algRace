@@ -1,7 +1,7 @@
 import { rm } from 'node:fs/promises';
 
 import { Inject, Injectable } from '@nestjs/common';
-import { SQSClient, type Message } from '@aws-sdk/client-sqs';
+import { SQSClient } from '@aws-sdk/client-sqs';
 import { asc, eq, sql } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 
@@ -9,28 +9,17 @@ import { referencePath } from '@/common/reference-file';
 import { EnvSchema } from '@/config/env.schema';
 import { DRIZZLE, type Database } from '@/database/drizzle.provider';
 import * as schema from '@/database/schema';
+import { RoundResolvedMessage } from '@/messaging/messages';
 import { QUEUE_URLS, type QueueUrlMap } from '@/messaging/messaging.tokens';
 import { SqsConsumer } from '@/messaging/sqs.consumer';
 import { QUEUES } from '@/messaging/topics';
-import type { AlgorithmName } from '@/sorting/algorithms';
 import { GatewayService } from '@/workers/gateway/gateway.service';
 import type { AlgorithmResult } from '@/workers/gateway/messages';
 
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 
-/**
- * Payload of the `round-resolved` SNS topic: written to the outbox by the
- * Referee (`round_id`, `winner_algorithm`), with `outbox_id` added by
- * OutboxPub at publish time.
- */
-interface RoundResolvedMessage {
-	round_id: string;
-	winner_algorithm: AlgorithmName | null;
-	outbox_id: string;
-}
-
 @Injectable()
-export class SettlerService extends SqsConsumer {
+export class SettlerService extends SqsConsumer<RoundResolvedMessage> {
 	constructor(
 		sqs: SQSClient,
 		@Inject(QUEUE_URLS) queueUrls: QueueUrlMap,
@@ -39,7 +28,13 @@ export class SettlerService extends SqsConsumer {
 		private readonly gateway: GatewayService,
 		private readonly pinoLogger: PinoLogger
 	) {
-		super(QUEUES.SETTLER_ROUND_RESOLVED, sqs, queueUrls, pinoLogger);
+		super(
+			QUEUES.SETTLER_ROUND_RESOLVED,
+			RoundResolvedMessage,
+			sqs,
+			queueUrls,
+			pinoLogger
+		);
 		this.pinoLogger.setContext(SettlerService.name);
 	}
 
@@ -59,9 +54,7 @@ export class SettlerService extends SqsConsumer {
 	 * Throwing anywhere before the broadcast leaves the message unacked, and
 	 * SQS redelivers it after the visibility timeout.
 	 */
-	protected async handle(message: Message): Promise<void> {
-		if (!message.Body) return;
-		const payload = JSON.parse(message.Body) as RoundResolvedMessage;
+	protected async handle(payload: RoundResolvedMessage): Promise<void> {
 		const log = { round_id: payload.round_id, outbox_id: payload.outbox_id };
 
 		const result = await this.db.transaction(async (tx) => {

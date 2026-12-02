@@ -4,15 +4,16 @@ import {
 	OnApplicationBootstrap,
 	OnApplicationShutdown
 } from '@nestjs/common';
-import { SQSClient, type Message } from '@aws-sdk/client-sqs';
+import { SQSClient } from '@aws-sdk/client-sqs';
 import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm';
-import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
+import { PinoLogger } from 'nestjs-pino';
 import type { Subscriber } from 'pg-listen';
 
 import { EnvSchema } from '@/config/env.schema';
 import { DRIZZLE, type Database } from '@/database/drizzle.provider';
 import { createPgListener } from '@/database/pg-listen.factory';
 import * as schema from '@/database/schema';
+import { ProgressMessage } from '@/messaging/messages';
 import { QUEUE_URLS, type QueueUrlMap } from '@/messaging/messaging.tokens';
 import { SqsConsumer } from '@/messaging/sqs.consumer';
 import { QUEUES } from '@/messaging/topics';
@@ -21,15 +22,9 @@ import type { AlgorithmName } from '@/sorting/algorithms';
 const CHANNEL = 'round_algorithms_change';
 const TICK_INTERVAL_MS = 500;
 
-interface ProgressMessage {
-	round_id: string;
-	algorithm: AlgorithmName;
-	progress: number;
-}
-
 @Injectable()
 export class RefereeService
-	extends SqsConsumer
+	extends SqsConsumer<ProgressMessage>
 	implements OnApplicationBootstrap, OnApplicationShutdown
 {
 	private readonly lastSeen = new Map<string, Map<AlgorithmName, number>>();
@@ -45,7 +40,13 @@ export class RefereeService
 		@Inject(DRIZZLE) private readonly db: Database,
 		private readonly pinoLogger: PinoLogger
 	) {
-		super(QUEUES.REFEREE_ALGORITHM_PROGRESS, sqs, queueUrls, pinoLogger);
+		super(
+			QUEUES.REFEREE_ALGORITHM_PROGRESS,
+			ProgressMessage,
+			sqs,
+			queueUrls,
+			pinoLogger
+		);
 		this.pinoLogger.setContext(RefereeService.name);
 	}
 
@@ -73,10 +74,7 @@ export class RefereeService
 		await this.subscriber?.close();
 	}
 
-	// RawMessageDelivery is set on this subscription, so SQS gives us the raw payload directly
-	protected async handle(message: Message): Promise<void> {
-		if (!message.Body) return;
-		const payload = JSON.parse(message.Body) as ProgressMessage;
+	protected async handle(payload: ProgressMessage): Promise<void> {
 		this.recordHeartbeat(payload.round_id, payload.algorithm);
 	}
 
