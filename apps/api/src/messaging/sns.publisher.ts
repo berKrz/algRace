@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { PublishCommand, SNSClient } from '@aws-sdk/client-sns';
 
-import { TOPIC_ARNS, type TopicArnMap } from './messaging.tokens.ts';
+import { TOPIC_ARNS, type TopicArnMap } from './messaging.tokens';
 import { TopicName } from './topics';
 
 @Injectable()

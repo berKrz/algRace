@@ -1,8 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { SNSClient, GetTopicAttributesCommand } from '@aws-sdk/client-sns';
 
-import { TOPIC_ARNS, type TopicArnMap } from '@/messaging/messaging.tokens.ts';
-import { HealthIndicator, HealthIndicatorResult } from './health.types.ts';
+import { TOPIC_ARNS, type TopicArnMap } from '@/messaging/messaging.tokens';
+import { HealthIndicator, HealthIndicatorResult } from './health.types';
 
 @Injectable()
 export class SnsHealthIndicator implements HealthIndicator {

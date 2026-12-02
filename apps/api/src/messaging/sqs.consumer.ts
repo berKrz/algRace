@@ -12,7 +12,7 @@ import {
 } from '@aws-sdk/client-sqs';
 import { PinoLogger } from 'nestjs-pino';
 
-import { QUEUE_URLS, type QueueUrlMap } from './messaging.tokens.ts';
+import { QUEUE_URLS, type QueueUrlMap } from './messaging.tokens';
 import { QueueName } from './topics';
 
 export abstract class SqsConsumer

@@ -1,3 +1,3 @@
-export * from './generate.ts';
-export * from './sort-reference.ts';
-export * from './compute-stats.ts';
+export * from './generate';
+export * from './sort-reference';
+export * from './compute-stats';
