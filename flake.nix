@@ -30,10 +30,13 @@
             # LSPs
             vtsls
             nil
+            vue-language-server
 
             # Formatters
             alejandra
           ];
+
+          VUE_LANGUAGE_SERVER_PATH = "${pkgs.vue-language-server}/lib/language-tools/packages/language-server";
         };
       }
     );
