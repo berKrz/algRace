@@ -8,6 +8,8 @@ import { AppModule } from './app.module';
 async function bootstrap() {
 	const app = await NestFactory.create(AppModule);
 	app.useLogger(app.get(Logger));
+	// Any origin: the web app loads from the host's LAN IP, which can't be listed
+	app.enableCors({ origin: true });
 
 	app.useGlobalPipes(
 		new ValidationPipe({
